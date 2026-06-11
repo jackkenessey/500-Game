@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>500 — Online Card Game</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="landing">
+  <div class="landing-card">
+    <h1>500</h1>
+    <p class="subtitle">A two-player rummy game. Share a link, play in real time.</p>
+
+    <button id="createBtn" class="btn btn-primary big">Create Game</button>
+
+    <div class="divider"><span>or</span></div>
+
+    <div class="join-box">
+      <input id="roomInput" class="text-input" placeholder="Enter room code" maxlength="6" autocomplete="off" />
+      <button id="joinBtn" class="btn">Join Game</button>
+    </div>
+
+    <p class="hint">Create a game, then send the link or room code to a friend.</p>
+  </div>
+
+  <script>
+    function genRoom() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let s = '';
+      for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+      return s;
+    }
+    document.getElementById('createBtn').addEventListener('click', () => {
+      location.href = '/game.html?room=' + genRoom();
+    });
+    function join() {
+      const code = document.getElementById('roomInput').value.trim().toUpperCase();
+      if (!code) { document.getElementById('roomInput').focus(); return; }
+      location.href = '/game.html?room=' + encodeURIComponent(code);
+    }
+    document.getElementById('joinBtn').addEventListener('click', join);
+    document.getElementById('roomInput').addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
+  </script>
+</body>
+</html>

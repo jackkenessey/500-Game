@@ -1,0 +1,16 @@
+{
+  "name": "500-game",
+  "version": "1.0.0",
+  "description": "Real-time 2-player online 500 card game (rummy variant)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  }
+}

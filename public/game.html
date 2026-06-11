@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>500 — Game</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <!-- Name entry overlay -->
+  <div id="nameOverlay" class="overlay">
+    <div class="overlay-card">
+      <h2>Join Game</h2>
+      <p class="room-line">Room code: <strong id="roomCodeLabel"></strong></p>
+      <input id="nameInput" class="text-input" placeholder="Your display name" maxlength="20" autocomplete="off" />
+      <button id="enterBtn" class="btn btn-primary">Enter Game</button>
+    </div>
+  </div>
+
+  <!-- Waiting overlay -->
+  <div id="waitOverlay" class="overlay hidden">
+    <div class="overlay-card">
+      <h2 id="waitTitle">Waiting for opponent…</h2>
+      <p id="waitText"></p>
+      <div class="share-box">
+        <input id="shareLink" class="text-input" readonly />
+        <button id="copyBtn" class="btn">Copy Link</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Round / Game result overlay -->
+  <div id="resultOverlay" class="overlay hidden">
+    <div class="overlay-card" id="resultCard"></div>
+  </div>
+
+  <!-- Main game board -->
+  <div id="board" class="board hidden">
+    <!-- Opponent -->
+    <div class="opponent-area">
+      <div class="player-tag">
+        <span class="dot" id="oppDot"></span>
+        <span id="oppName">Opponent</span>
+        <span class="score-pill">Total <b id="oppScore">0</b></span>
+        <span class="score-pill round">Round <b id="oppRound">0</b></span>
+      </div>
+      <div class="opp-cards" id="oppCards"></div>
+    </div>
+
+    <!-- Turn / message banner -->
+    <div class="banner" id="banner"></div>
+
+    <!-- Table runs -->
+    <div class="table-area">
+      <div class="section-label">Table — laid down runs</div>
+      <div id="runs" class="runs"></div>
+    </div>
+
+    <!-- Discard pile -->
+    <div class="discard-area">
+      <div class="section-label">Discard pile <span class="muted" id="discardHint"></span></div>
+      <div id="discard" class="discard-row"></div>
+    </div>
+
+    <!-- Draw pile -->
+    <div class="draw-area">
+      <div class="draw-pile" id="drawPile">
+        <div class="card back"></div>
+        <span class="draw-count" id="drawCount">0</span>
+      </div>
+      <div class="section-label">Draw pile</div>
+    </div>
+
+    <!-- Your hand -->
+    <div class="hand-area">
+      <div class="player-tag">
+        <span class="dot connected"></span>
+        <span id="myName">You</span>
+        <span class="score-pill">Total <b id="myScore">0</b></span>
+        <span class="score-pill round">Round <b id="myRound">0</b></span>
+      </div>
+      <div id="hand" class="hand"></div>
+    </div>
+
+    <!-- Action buttons -->
+    <div class="actions" id="actions">
+      <button class="btn" data-act="draw">Draw from Pile</button>
+      <button class="btn" data-act="pickup">Pick Up from Discard</button>
+      <button class="btn" data-act="lay">Lay Down Run</button>
+      <button class="btn" data-act="add">Add to Run</button>
+      <button class="btn" data-act="discard">Discard</button>
+      <button class="btn btn-rummy" data-act="rummy">Rummy!</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/client.js"></script>
+</body>
+</html>
