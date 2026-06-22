@@ -392,7 +392,11 @@ io.on('connection', (socket) => {
   });
 
   // --- Draw phase: pick up from discard, must immediately form a run ---
-  socket.on('pickupDiscard', ({ targetIndex, handCards }) => {
+  // Picking up a target card takes it plus every card discarded after it. The
+  // run must include the target card and may be built from any combination of
+  // the picked-up cards and cards already in the player's hand. Picked-up cards
+  // not used in the run stay in the player's hand.
+  socket.on('pickupDiscard', ({ targetIndex, runCards }) => {
     const c = ctx(socket); if (!c) return;
     const { room, idx, player } = c;
     if (!guardTurn(socket, room, idx)) return;
@@ -400,24 +404,38 @@ io.on('connection', (socket) => {
     if (typeof targetIndex !== 'number' || targetIndex < 0 || targetIndex >= room.discard.length) {
       sendError(socket, 'Invalid discard selection.'); return;
     }
-    handCards = Array.isArray(handCards) ? handCards : [];
+    runCards = Array.isArray(runCards) ? runCards : [];
 
     const target = room.discard[targetIndex];
-    // Gather hand cards to combine with target
-    const handObjs = [];
-    for (const key of handCards) {
-      const card = player.hand.find(x => cardKey(x) === key);
-      if (!card) { sendError(socket, 'Card not in your hand.'); return; }
-      handObjs.push(card);
+    const targetK = cardKey(target);
+    // Cards picked up from the discard: the target plus everything after it.
+    const pickedUp = room.discard.slice(targetIndex);
+    const pickedUpKeys = new Set(pickedUp.map(cardKey));
+
+    // Resolve each requested run card to a picked-up card or a hand card.
+    const runObjs = [];
+    const usedKeys = new Set();
+    for (const key of runCards) {
+      if (usedKeys.has(key)) { sendError(socket, 'A card cannot be used twice in a run.'); return; }
+      usedKeys.add(key);
+      const card = pickedUp.find(x => cardKey(x) === key) || player.hand.find(x => cardKey(x) === key);
+      if (!card) { sendError(socket, 'Run card is not available.'); return; }
+      runObjs.push(card);
     }
-    const result = validateRun([target, ...handObjs]);
+    if (!usedKeys.has(targetK)) {
+      sendError(socket, 'The run must include the card you picked up.'); return;
+    }
+    const result = validateRun(runObjs);
     if (!result.valid) { sendError(socket, 'Those cards do not form a valid run with the discard.'); return; }
 
-    // Commit: remove hand cards, lay run, move trailing discards to hand
-    takeFromHand(player.hand, handCards);
-    const trailing = room.discard.splice(targetIndex); // target + everything after
-    trailing.shift(); // remove target itself (used in run)
-    player.hand.push(...trailing);
+    // Commit: pull the picked-up cards off the discard, remove the hand cards
+    // used in the run, and keep the rest of the picked-up cards in hand.
+    room.discard.splice(targetIndex);
+    const handKeysUsed = runCards.filter(k => !pickedUpKeys.has(k));
+    takeFromHand(player.hand, handKeysUsed);
+    for (const card of pickedUp) {
+      if (!usedKeys.has(cardKey(card))) player.hand.push(card);
+    }
 
     const ordered = result.type === 'run' ? orderSequence(result.cards) : result.cards;
     room.runs.push({

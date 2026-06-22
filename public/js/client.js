@@ -12,7 +12,9 @@
   let selected = new Set();        // selected hand card keys
   let mode = 'none';               // 'none' | 'pickup' | 'add' | 'rummy'
   let rummySel = new Set();        // selected discard indices (rummy)
-  let pickupHandCache = [];        // hand cards chosen for a pickup run
+  let pickupSel = new Set();       // selected discard indices to use in a pickup run
+  let handOrder = [];              // card keys in the player's chosen hand order
+  let drag = null;                 // active hand drag-and-drop state
 
   // ---- DOM refs ----
   const $ = (id) => document.getElementById(id);
@@ -79,6 +81,7 @@
   // ---- Main render ----
   function render() {
     if (!state) return;
+    if (drag && drag.active) return; // don't rebuild the hand mid-drag
 
     // Overlays
     if (state.gameOver) { showResult(); return; }
@@ -176,39 +179,198 @@
     const selectable = (mode === 'pickup' || mode === 'rummy') && state.yourTurn !== undefined;
     row.classList.toggle('selectable', (mode === 'pickup' && state.yourTurn) || mode === 'rummy');
     const hint = $('discardHint');
-    if (mode === 'pickup') hint.textContent = '— click the card to pick up (takes it + everything to its right)';
+    if (mode === 'pickup') hint.textContent = '— click cards here (and in your hand) that form a run with the discard. Everything right of your left-most pick comes too.';
     else if (mode === 'rummy') hint.textContent = '— click cards that form a run, then confirm';
     else hint.textContent = state.discard.length ? '' : '(empty)';
 
+    const pickupTarget = pickupSel.size ? Math.min(...pickupSel) : null;
     state.discard.forEach((c, i) => {
       const el = cardEl(c);
-      if (mode === 'rummy' && rummySel.has(i)) el.classList.add('discard-selected');
-      if ((mode === 'pickup' && state.yourTurn && state.phase === 'draw')) {
-        el.addEventListener('click', () => doPickup(i));
+      if (mode === 'pickup' && state.yourTurn && state.phase === 'draw') {
+        if (pickupSel.has(i)) el.classList.add('discard-selected');
+        else if (pickupTarget != null && i > pickupTarget) el.classList.add('discard-sweep');
+        el.addEventListener('click', () => togglePickup(i));
       } else if (mode === 'rummy') {
+        if (rummySel.has(i)) el.classList.add('discard-selected');
         el.addEventListener('click', () => toggleRummy(i));
       }
       row.appendChild(el);
     });
   }
 
+  // Reconcile the player's chosen ordering with the current hand from the
+  // server: keep existing positions, drop cards no longer held, and append any
+  // newly drawn cards (sorted by suit/rank) at the end.
+  function orderedHand() {
+    const byKey = new Map(state.yourHand.map(c => [key(c), c]));
+    const kept = handOrder.filter(k => byKey.has(k));
+    const have = new Set(kept);
+    const order = { spades: 0, hearts: 1, clubs: 2, diamonds: 3 };
+    const fresh = state.yourHand
+      .filter(c => !have.has(key(c)))
+      .sort((a, b) => (order[a.suit] - order[b.suit]) || (a.rank - b.rank))
+      .map(key);
+    handOrder = [...kept, ...fresh];
+    return handOrder.map(k => byKey.get(k));
+  }
+
   function renderHand() {
     const hand = $('hand');
     hand.innerHTML = '';
-    // Sort hand for readability: by suit then rank
-    const order = { spades: 0, hearts: 1, clubs: 2, diamonds: 3 };
-    const sorted = [...state.yourHand].sort((a, b) =>
-      (order[a.suit] - order[b.suit]) || (a.rank - b.rank));
-    sorted.forEach(c => {
+    orderedHand().forEach(c => {
       const el = cardEl(c);
       const k = key(c);
+      el.dataset.key = k;
       if (selected.has(k)) el.classList.add('selected');
-      el.addEventListener('click', () => {
-        if (selected.has(k)) selected.delete(k); else selected.add(k);
-        render();
-      });
+      el.addEventListener('pointerdown', (e) => onHandPointerDown(e, k, el));
       hand.appendChild(el);
     });
+  }
+
+  function toggleSelect(k) {
+    if (selected.has(k)) selected.delete(k); else selected.add(k);
+    render();
+  }
+
+  // ---- Hand drag-and-drop reordering (purely client-side) ----
+  const HOLD_MS = 180;        // press-and-hold (mouse) before a card lifts
+  const HOLD_MS_TOUCH = 350;  // long-press (touch) before a card lifts
+  const MOVE_START = 8;       // px of movement that counts as a drag, not a tap
+
+  function removeDragListeners() {
+    window.removeEventListener('pointermove', onHandPointerMove);
+    window.removeEventListener('pointerup', onHandPointerUp);
+    window.removeEventListener('pointercancel', onHandPointerUp);
+  }
+
+  function onHandPointerDown(e, k, el) {
+    if (e.button != null && e.button !== 0) return; // primary button / touch only
+    drag = {
+      key: k, el, pointerId: e.pointerId, touch: e.pointerType === 'touch',
+      startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
+      active: false, ghost: null, activeSlot: null, holdTimer: null,
+    };
+    const holdMs = drag.touch ? HOLD_MS_TOUCH : HOLD_MS;
+    drag.holdTimer = setTimeout(() => { if (drag && !drag.active) beginDrag(); }, holdMs);
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    window.addEventListener('pointermove', onHandPointerMove);
+    window.addEventListener('pointerup', onHandPointerUp);
+    window.addEventListener('pointercancel', onHandPointerUp);
+  }
+
+  function onHandPointerMove(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.lastX = e.clientX; drag.lastY = e.clientY;
+    if (!drag.active) {
+      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (dist > MOVE_START) {
+        if (drag.touch) { cancelDrag(); return; } // moved before long-press: let it be a scroll/tap
+        beginDrag();
+      }
+      if (!drag || !drag.active) return;
+    }
+    e.preventDefault();
+    moveGhost(e.clientX, e.clientY);
+    updateActiveSlot(e.clientX);
+  }
+
+  function onHandPointerUp(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    clearTimeout(drag.holdTimer);
+    removeDragListeners();
+    try { drag.el.releasePointerCapture(drag.pointerId); } catch (_) {}
+    const cancelled = e.type === 'pointercancel';
+    let tapKey = null;
+    if (drag.active) {
+      if (drag.ghost) drag.ghost.remove();
+      drag.el.classList.remove('dragging');
+      if (!cancelled && drag.activeSlot != null) reorderHand(drag.key, drag.activeSlot);
+    } else if (!cancelled) {
+      const moved = Math.hypot(drag.lastX - drag.startX, drag.lastY - drag.startY);
+      if (moved <= MOVE_START) tapKey = drag.key; // a tap toggles selection
+    }
+    drag = null;
+    if (tapKey) toggleSelect(tapKey); else render();
+  }
+
+  function cancelDrag() {
+    if (!drag) return;
+    clearTimeout(drag.holdTimer);
+    removeDragListeners();
+    try { drag.el.releasePointerCapture(drag.pointerId); } catch (_) {}
+    if (drag.ghost) drag.ghost.remove();
+    drag.el.classList.remove('dragging');
+    drag = null;
+  }
+
+  function beginDrag() {
+    if (!drag) return;
+    clearTimeout(drag.holdTimer);
+    drag.active = true;
+    const rect = drag.el.getBoundingClientRect();
+    drag.offsetX = drag.lastX - rect.left;
+    drag.offsetY = drag.lastY - rect.top;
+    drag.el.classList.add('dragging');
+    const ghost = drag.el.cloneNode(true);
+    ghost.classList.add('drag-ghost');
+    ghost.classList.remove('dragging', 'selected');
+    ghost.style.width = rect.width + 'px';
+    ghost.style.height = rect.height + 'px';
+    document.body.appendChild(ghost);
+    drag.ghost = ghost;
+    buildArrows();
+    moveGhost(drag.lastX, drag.lastY);
+    updateActiveSlot(drag.lastX);
+  }
+
+  function moveGhost(x, y) {
+    if (!drag || !drag.ghost) return;
+    drag.ghost.style.left = (x - drag.offsetX) + 'px';
+    drag.ghost.style.top = (y - drag.offsetY) + 'px';
+  }
+
+  // Insert a drop-indicator arrow before each card and one after the last.
+  function buildArrows() {
+    const hand = $('hand');
+    drag.cardEls = [...hand.querySelectorAll('.card')];
+    drag.arrows = [];
+    drag.cardEls.forEach((cEl, i) => {
+      const a = makeArrow(i);
+      hand.insertBefore(a, cEl);
+      drag.arrows.push(a);
+    });
+    const tail = makeArrow(drag.cardEls.length);
+    hand.appendChild(tail);
+    drag.arrows.push(tail);
+  }
+
+  function makeArrow(slot) {
+    const a = document.createElement('div');
+    a.className = 'drop-arrow';
+    a.dataset.slot = String(slot);
+    a.textContent = '▾';
+    return a;
+  }
+
+  function updateActiveSlot(x) {
+    if (!drag || !drag.cardEls) return;
+    const centers = drag.cardEls.map(el => {
+      const r = el.getBoundingClientRect();
+      return r.left + r.width / 2;
+    });
+    let slot = centers.findIndex(cx => x < cx);
+    if (slot === -1) slot = centers.length;
+    drag.activeSlot = slot;
+    drag.arrows.forEach(a => a.classList.toggle('active', Number(a.dataset.slot) === slot));
+  }
+
+  function reorderHand(k, slot) {
+    const oldIndex = handOrder.indexOf(k);
+    if (oldIndex === -1) return;
+    const without = handOrder.filter(x => x !== k);
+    const insertAt = slot > oldIndex ? slot - 1 : slot;
+    without.splice(insertAt, 0, k);
+    handOrder = without;
   }
 
   function renderActions() {
@@ -239,7 +401,10 @@
     if (mode === 'rummy') {
       addTempButton('Confirm Rummy (' + rummySel.size + ')', () => doRummy(), 'btn-primary');
       addTempButton('Cancel', () => { setMode('none'); }, '');
-    } else if (mode === 'pickup' || mode === 'add') {
+    } else if (mode === 'pickup') {
+      addTempButton('Confirm Pickup (' + (selected.size + pickupSel.size) + ')', () => doPickup(), 'btn-primary');
+      addTempButton('Cancel', () => { setMode('none'); }, '');
+    } else if (mode === 'add') {
       addTempButton('Cancel', () => { setMode('none'); }, '');
     }
   }
@@ -261,6 +426,7 @@
   function setMode(m) {
     mode = m;
     rummySel = new Set();
+    pickupSel = new Set();
     render();
   }
 
@@ -280,7 +446,6 @@
         socket.emit('drawFromPile');
         break;
       case 'pickup':
-        if (selected.size < 2) { toast('Select the hand cards that complete a run with the discard card first.', 'err'); }
         setMode(mode === 'pickup' ? 'none' : 'pickup');
         break;
       case 'lay':
@@ -304,8 +469,18 @@
     }
   }
 
-  function doPickup(targetIndex) {
-    socket.emit('pickupDiscard', { targetIndex, handCards: [...selected] });
+  function togglePickup(i) {
+    if (pickupSel.has(i)) pickupSel.delete(i); else pickupSel.add(i);
+    render();
+  }
+
+  function doPickup() {
+    if (pickupSel.size < 1) { toast('Click the discard card(s) you want to pick up.', 'err'); return; }
+    const targetIndex = Math.min(...pickupSel);
+    const discardKeys = [...pickupSel].map(i => key(state.discard[i]));
+    const runCards = [...selected, ...discardKeys];
+    if (runCards.length < 3) { toast('A run needs at least 3 cards.', 'err'); return; }
+    socket.emit('pickupDiscard', { targetIndex, runCards });
     selected.clear();
     setMode('none');
   }
